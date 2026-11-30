@@ -273,17 +273,19 @@ def run():
     since = comment_since()
     config = keyword_config()
     keyword_seen = set()
+    keyword_failed = False
     if config["enabled"]:
         try:
             keyword_seen = run_keyword(config, since, preview=False)
         except Exception:
-            P.log("키워드 답글 처리 중단: 댓글 조회 또는 기록을 확인하세요")
-            return
+            P.log("인스타 답글 처리 중단: 댓글 조회 또는 기록을 확인하세요")
+            keyword_failed = True
     # 1) 수집
     try:
         known = {prop_text(r["properties"].get("댓글ID", {})) for r in q_query(page_size=100)}
         found = []
-        for fn in (collect_threads, collect_ig):
+        collectors = (collect_threads,) if keyword_failed else (collect_threads, collect_ig)
+        for fn in collectors:
             try:
                 found += fn(since)
             except Exception as e:
@@ -299,7 +301,9 @@ def run():
     # 2) 게시
     try:
         ready_filter = {"property": "상태", "select": {"equals": "답글 준비"}}
-        if config["enabled"]:
+        if keyword_failed:
+            ready_filter = {"and": [ready_filter, {"property": "플랫폼", "select": {"equals": "TH"}}]}
+        elif config["enabled"]:
             ready_filter = {"and": [ready_filter, {"or": [
                 {"property": "플랫폼", "select": {"does_not_equal": "IG"}},
                 {"property": "댓글", "title": {"does_not_contain": config["keyword"]}},

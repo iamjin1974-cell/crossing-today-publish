@@ -391,6 +391,16 @@
    "released": false,
    "added": "2026-11-16",
    "source": "혼자 왔어, 내 발로 (신기준-남성).wav"
+  },
+  {
+   "title": "s5a?16k",
+   "album": "4집",
+   "path": "music/4jip/01_s5a16k.mp3",
+   "chorus": 155.0,
+   "dur": 200.8,
+   "released": false,
+   "added": "2026-12-03",
+   "source": "s5a_16k.wav"
   }
  ]
 }

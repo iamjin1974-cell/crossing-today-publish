@@ -48,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "ig | threads | all | insights | text | musicprobe"
+        description: "ig | threads | all | insights | text | musicprobe | reply-keyword-dry-run"
         default: "all"
       text_slot:
         description: "mode=text 일 때 A|B|C 로 슬롯 강제 (비우면 현재 시각으로 판단)"
@@ -91,6 +91,7 @@ env:
   MUSIC_VIDEO_VOLUME: ${{ vars.MUSIC_VIDEO_VOLUME || '0' }}
   MUSIC_REQUIRED: ${{ vars.MUSIC_REQUIRED || 'false' }}
   REPLIES_PARENT_PAGE_ID: ${{ vars.REPLIES_PARENT_PAGE_ID || '3cf9dc9db84881de9cf1c93193db2a02' }}
+  IG_KEYWORD_REPLIES_ENABLED: ${{ vars.IG_KEYWORD_REPLIES_ENABLED || 'false' }}
   INSIGHTS_DAYS: ${{ vars.INSIGHTS_DAYS || '45' }}
 
 jobs:
@@ -138,3 +139,7 @@ jobs:
       - name: 성과 수집
         if: github.event.schedule == '10 14 * * *' || github.event.inputs.mode == 'insights'
         run: python insights.py
+
+      - name: 인스타 키워드 답글 드라이런
+        if: github.event.inputs.mode == 'reply-keyword-dry-run'
+        run: python reply.py --keyword-dry-run

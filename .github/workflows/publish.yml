@@ -80,6 +80,7 @@ env:
   CLD_API_SECRET: ${{ secrets.CLD_API_SECRET }}
   DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
   POST_REELS: ${{ vars.POST_REELS || 'true' }}
+  POST_CAROUSEL: ${{ vars.POST_CAROUSEL || 'false' }}   # v3 12/18: 인스타 캐러셀 끔. 되돌리려면 저장소 Variables 에 POST_CAROUSEL=true
   MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '1' }}
   THREADS_MEDIA: ${{ vars.THREADS_MEDIA || 'cover' }}
   THREADS_TOPIC_TAG: ${{ vars.THREADS_TOPIC_TAG || '독서' }}

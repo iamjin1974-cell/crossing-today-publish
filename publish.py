@@ -29,7 +29,7 @@ v4에서 바뀐 것 (2026-09-11 진단 → 0단계)
   NOTION_TOKEN, NOTION_DATA_SOURCE_ID
   IG_USER_ID, FB_PAGE_TOKEN (권장) / IG_ACCESS_TOKEN (대체), TH_USER_ID, TH_ACCESS_TOKEN
   CLD_CLOUD_NAME, CLD_API_KEY, CLD_API_SECRET (선택)
-  GITHUB_REPOSITORY, DRY_RUN, CHANNELS, POST_REELS, MAX_POSTS_PER_RUN, MEDIA_HOST(jsdelivr|raw)
+  GITHUB_REPOSITORY, DRY_RUN, CHANNELS, POST_REELS, POST_CAROUSEL(기본 false, v3), MAX_POSTS_PER_RUN, MEDIA_HOST(jsdelivr|raw)
   THREADS_MEDIA(cover|carousel|none), THREADS_TOPIC_TAG
   HASHTAG_REWRITE, HASHTAG_SET, SOURCE_TAGS
   MUSIC_ENABLED, MUSIC_DEFAULT_QUERY, MUSIC_AUDIO_VOLUME, MUSIC_VIDEO_VOLUME, MUSIC_REQUIRED
@@ -564,6 +564,8 @@ def publish_row(row, ch):
     ig_uid, th_uid, th_tok = env("IG_USER_ID"), env("TH_USER_ID"), env("TH_ACCESS_TOKEN")
     caption = rewrite_hashtags(row["caption"])
     res["ig"], res["reel"], res["th"] = row["already"], row.get("already_reel"), row.get("already_th")
+    # v3 (12/18): 인스타는 회차당 릴스 1개만. POST_CAROUSEL=true 로 되돌리면 예전처럼 캐러셀도 게시.
+    ig_reel_only = bool(row.get("reel_only")) or not flag("POST_CAROUSEL", "false")   # 스레드 쪽 동작은 건드리지 않음
 
     # ---- 인스타 캐러셀 ----
     if "ig" in ch:
@@ -571,8 +573,8 @@ def publish_row(row, ch):
             errors.append("IG 자격증명 없음"); mark("ig", False, err="IG 자격증명 없음")
         elif row["already"]:
             log("  IG 캐러셀 이미 게시됨 — 건너뜀")
-        elif row.get("reel_only"):
-            log("  포맷=릴스 — 캐러셀 없이 릴스만 게시")
+        elif ig_reel_only:
+            log("  인스타: 캐러셀 게시 OFF(POST_CAROUSEL=false 또는 포맷=릴스) — 릴스만 게시")
         else:
             try:
                 res["ig"] = ig_carousel(ig_host, ig_uid, ig_tok, urls, caption); log(f"  ✅ IG 캐러셀 {res['ig']}")
@@ -586,7 +588,7 @@ def publish_row(row, ch):
             log("  IG 릴스 이미 게시됨 — 건너뜀")
         elif not flag("POST_REELS", "true"):
             log("  릴스: 전역 OFF")
-        elif not (row.get("reel_on") or row.get("reel_only")):
+        elif not (row.get("reel_on") or ig_reel_only):
             log("  릴스: 행의 '릴스' 체크 없음 — 게시 안 함")
         elif not reel_url:
             log("  릴스: reel.mp4 없음")
@@ -653,7 +655,7 @@ def publish_row(row, ch):
     if res.get("th") and not row.get("already_th"):
         props["스레드 URL"] = {"url": res["th"]}
     hard = [e for e in errors if not e.startswith("릴스 음악")]
-    ig_done = res.get("ig") or (row.get("reel_only") and res.get("reel"))
+    ig_done = res.get("ig") or (ig_reel_only and res.get("reel"))
     if ig_done and res.get("th") and not hard:
         props["상태"] = {"status": {"name": "완료"}}
     elif ig_done or res.get("th"):

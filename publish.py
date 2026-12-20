@@ -566,6 +566,10 @@ def publish_row(row, ch):
     res["ig"], res["reel"], res["th"] = row["already"], row.get("already_reel"), row.get("already_th")
     # v3 (12/18): 인스타는 회차당 릴스 1개만. POST_CAROUSEL=true 로 되돌리면 예전처럼 캐러셀도 게시.
     ig_reel_only = bool(row.get("reel_only")) or not flag("POST_CAROUSEL", "false")   # 스레드 쪽 동작은 건드리지 않음
+    # 12/20 수정: 릴스 전용 모드여도 reel.mp4 가 없으면(캐러셀만 만든 회차) 캐러셀로 대신 게시 — 아무것도 안 올라가는 사고 방지
+    if ig_reel_only and not reel_url and not row.get("already") and not row.get("already_reel"):
+        log("  인스타: reel.mp4 없음 → 캐러셀로 대신 게시(12/20 폴백)")
+        ig_reel_only = False
 
     # ---- 인스타 캐러셀 ----
     if "ig" in ch:
@@ -644,6 +648,8 @@ def publish_row(row, ch):
             except Exception as e:
                 errors.append(f"Threads: {e}"); mark("th", False, err=f"Threads: {e}")
 
+    if "ig" in ch and not (res.get("ig") or res.get("reel")) and not errors:
+        errors.append("인스타 게시 안 됨(릴스·캐러셀 모두 조건 불충족)")
     stamp = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
     props = {"게시 로그": txt(f"[{stamp}] {'/'.join(sorted(ch))} " + ("성공" if not errors else "일부 실패: " + " | ".join(errors)) + (" | " + " | ".join(notes) if notes else "") + (" (DRY RUN)" if DRY else ""))}
     if res.get("ig") and not row["already"]:

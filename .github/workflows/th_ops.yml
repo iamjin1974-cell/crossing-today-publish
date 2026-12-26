@@ -1,0 +1,49 @@
+name: 스레드 운영 도구 (수동)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "scan | links | replies"
+        default: "scan"
+      days:
+        description: "조회 기간(일)"
+        default: "30"
+      top_n:
+        description: "links 모드: 조회수 상위 N개 글"
+        default: "5"
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+  IG_USER_ID: ${{ secrets.IG_USER_ID }}
+  IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+  FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+  TH_USER_ID: ${{ secrets.TH_USER_ID }}
+  TH_ACCESS_TOKEN: ${{ secrets.TH_ACCESS_TOKEN }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: 스레드 글 조회·링크 답글
+        if: github.event.inputs.mode != 'replies'
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          DAYS: ${{ github.event.inputs.days }}
+          TOP_N: ${{ github.event.inputs.top_n }}
+        run: python th_ops.py
+      - name: 댓글 수집(기간 지정) + 큐의 '답글 준비' 게시
+        if: github.event.inputs.mode == 'replies'
+        env:
+          COMMENT_DAYS: ${{ github.event.inputs.days }}
+        run: python -c "import reply; reply.run()"

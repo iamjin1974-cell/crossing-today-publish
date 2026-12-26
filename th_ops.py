@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""스레드 운영 도구 (수동 실행, 2026-12-26). 환경변수 MODE = scan | links
+  scan  : 최근 DAYS일 내 글의 조회수·댓글수·블로그 링크 답글 유무를 로그에 JSON 한 줄씩 출력
+  links : 조회수 상위 TOP_N개 글(링크 답글 없는 것)에 블로그 링크 첫 답글을 단다
+"""
+import datetime as dt
+import json
+
+import publish as P
+import reply
+import th_link
+
+uid, tok = P.env("TH_USER_ID"), P.env("TH_ACCESS_TOKEN")
+DAYS = int(P.env("DAYS", "30"))
+TOP_N = int(P.env("TOP_N", "5"))
+
+
+def posts():
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=DAYS)
+    ms = reply._paged(f"{P.TH_HOST}/{uid}/threads", limit_items=200,
+                      fields="id,permalink,timestamp,is_reply,text", limit="50", access_token=tok)
+    out = []
+    for m in ms:
+        if m.get("is_reply") or reply._ts(m["timestamp"]) < since:
+            continue
+        views = replies = None
+        try:
+            ins = P.call("GET", f"{P.TH_HOST}/{m['id']}/insights", metric="views,replies", access_token=tok)
+            for i in ins.get("data", []):
+                v = (i.get("values") or [{}])[0].get("value")
+                if i["name"] == "views": views = v
+                if i["name"] == "replies": replies = v
+        except Exception as e:
+            P.log(f"  insights 실패 {m['id']}: {P.scrub(e)}")
+        try:
+            linked = th_link.has_link_reply(m["id"], tok)
+        except Exception:
+            linked = None
+        out.append({"id": m["id"], "permalink": m.get("permalink"), "ts": m["timestamp"], "views": views or 0,
+                    "replies": replies, "linked": linked, "text": (m.get("text") or "")})
+    return out
+
+
+def main():
+    mode = P.env("MODE", "scan")
+    ps = posts()
+    ps.sort(key=lambda x: -x["views"])
+    if mode == "scan":
+        for p in ps:
+            print("POST " + json.dumps({**p, "text": p["text"][:200]}, ensure_ascii=False), flush=True)
+        return
+    n = 0
+    for p in ps[:TOP_N]:
+        try:
+            r = th_link.add_reply(uid, tok, p["id"], p["text"])
+            print("LINK " + json.dumps({"id": p["id"], "permalink": p["permalink"], "views": p["views"],
+                                        "url": th_link.with_utm(th_link.pick_path(p["text"])), "result": r}, ensure_ascii=False), flush=True)
+            if r and r != "exists":
+                n += 1
+        except Exception as e:
+            print(f"LINKFAIL {p['id']} {P.scrub(e)}", flush=True)
+    print(f"링크 답글 새로 단 글 {n}개 (대상 {min(TOP_N, len(ps))})")
+
+
+if __name__ == "__main__":
+    main()

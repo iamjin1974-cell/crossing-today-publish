@@ -100,6 +100,16 @@ def collect_threads(since):
     return out
 
 
+def has_my_reply_th(cid, tok):
+    """스레드 댓글 cid 아래에 이미 내 답글이 있으면 True (큐 밖에서 단 답글 중복 방지)."""
+    me = P.env("TH_USERNAME", "crossing_today")
+    try:
+        d = _get(f"{P.TH_HOST}/{cid}/replies", fields="id,username", limit="25", access_token=tok)
+    except P.ApiError:
+        return False
+    return any(r.get("username") == me for r in d.get("data", []))
+
+
 def collect_ig(since):
     uid = P.env("IG_USER_ID")
     host, tok, _ = P.ig_credentials()
@@ -158,6 +168,11 @@ def run():
             except Exception as e:
                 P.log(f"  댓글 수집 오류({fn.__name__}): {e}")
         new = [c for c in found if c["id"] not in known]
+        tok_th = P.env("TH_ACCESS_TOKEN")
+        skipped = [c for c in new if c["platform"] == "TH" and has_my_reply_th(c["id"], tok_th)]
+        if skipped:
+            P.log(f"  이미 내 답글이 달린 스레드 댓글 {len(skipped)}건은 큐에 안 넣음")
+        new = [c for c in new if c not in skipped]
         for c in sorted(new, key=lambda x: x["ts"]):
             q_add(c)
         P.log(f"댓글 수집: 발견 {len(found)} · 새로 큐에 {len(new)}")

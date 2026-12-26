@@ -304,9 +304,14 @@ def ig_reel(host, uid, token, video_url, caption, cover_url=None, audio=None):
 
 # ---------------- Threads ----------------
 
+LAST_TH_ID = None  # 방금 게시한 스레드 글 ID (th_link.first_reply 가 사용)
+
+
 def th_publish(uid, token, container_id):
+    global LAST_TH_ID
     wait_ready(f"{TH_HOST}/{container_id}", token, fields="status,error_message")
     p = call("POST", f"{TH_HOST}/{uid}/threads_publish", creation_id=container_id, access_token=token)
+    LAST_TH_ID = p.get("id")
     return call("GET", f"{TH_HOST}/{p['id']}", fields="permalink", access_token=token).get("permalink")
 
 
@@ -644,6 +649,8 @@ def publish_row(row, ch):
                 if (row.get("reel_on") or row.get("reel_only")) and not reel_url:
                     notes.append("Threads: reel.mp4 없음 → 사진 게시")
                 res["th"] = th_post(th_uid, th_tok, urls, row["threads_caption"] or row["caption"][:500], th_reel, notes); log(f"  ✅ Threads {res['th']}")
+                if flag("TH_LINK_REPLY", "true"):
+                    import th_link; th_link.first_reply(th_uid, th_tok, row["threads_caption"] or row["caption"][:500])
                 mark("th", True, res["th"])
             except Exception as e:
                 errors.append(f"Threads: {e}"); mark("th", False, err=f"Threads: {e}")
@@ -759,6 +766,8 @@ def run_text(now):
         try:
             url = th_text_only(th_uid, th_tok, text)
             log(f"  ✅ 단문{slot} {url}")
+            if flag("TH_LINK_REPLY", "true"):
+                import th_link; th_link.first_reply(th_uid, th_tok, text)
             mark("th", True, url)
             props = {f"단문{slot} URL": {"url": url},
                      "단문 로그": txt((row["log"] + "\n" if row["log"] else "") + f"[{stamp}] {slot} 성공" + (" (DRY RUN)" if DRY else ""))}

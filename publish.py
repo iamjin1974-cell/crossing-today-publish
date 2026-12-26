@@ -307,12 +307,51 @@ def ig_reel(host, uid, token, video_url, caption, cover_url=None, audio=None):
 LAST_TH_ID = None  # 방금 게시한 스레드 글 ID (th_link.first_reply 가 사용)
 
 
-def th_publish(uid, token, container_id):
+def th_publish(uid, token, make, max_wait=300, every=30):
+    """make() 로 컨테이너를 만들고 status FINISHED 확인(30초 간격, 최대 5분) 뒤 게시.
+    4279009(media cannot be found)는 게시 전 단계라 컨테이너를 새로 만들어 1회만 재시도한다 (12/27 07:11 단문A 실패).
+    threads_publish 가 성공한 뒤에는 절대 다시 게시하지 않는다(중복 방지)."""
     global LAST_TH_ID
-    wait_ready(f"{TH_HOST}/{container_id}", token, fields="status,error_message")
-    p = call("POST", f"{TH_HOST}/{uid}/threads_publish", creation_id=container_id, access_token=token)
+    for attempt in (1, 2):
+        cid = make()
+        publishing = False
+        try:
+            wait_ready(f"{TH_HOST}/{cid}", token, fields="status,error_message", max_wait=max_wait, every=every)
+            publishing = True
+            p = call("POST", f"{TH_HOST}/{uid}/threads_publish", creation_id=cid, access_token=token)
+            break
+        except Exception as e:
+            if "4279009" in str(e):
+                if attempt == 2:
+                    raise
+                log("  TH 컨테이너를 찾을 수 없음(4279009) — 30초 뒤 새 컨테이너로 1회 재시도")
+                time.sleep(30)
+                continue
+            if publishing:
+                raise ThreadsPublishUncertain(f"게시 결과 불확실(스레드 직접 확인 필요): {scrub(e)}")
+            raise
     LAST_TH_ID = p.get("id")
-    return call("GET", f"{TH_HOST}/{p['id']}", fields="permalink", access_token=token).get("permalink")
+    for i in range(3):
+        try:
+            return call("GET", f"{TH_HOST}/{p['id']}", fields="permalink", access_token=token).get("permalink")
+        except Exception as e:
+            if i == 2:
+                raise ThreadsPublishUncertain(f"게시는 됐으나 주소 확인 실패: {scrub(e)}")
+            time.sleep(30)
+
+
+def th_find_recent(uid, token, text, hours=20):
+    """같은 본문이 최근에 이미 올라가 있으면 (id, 주소) — 중복 게시 방지. 조회 실패는 무시."""
+    try:
+        d = call("GET", f"{TH_HOST}/{uid}/threads", fields="id,text,permalink,timestamp", limit=15, access_token=token)
+        since = dt.datetime.now(KST) - dt.timedelta(hours=hours)
+        for x in d.get("data", []):
+            at = dt.datetime.strptime(x["timestamp"], "%Y-%m-%dT%H:%M:%S%z")
+            if at >= since and (x.get("text") or "").strip() == text.strip() and x.get("permalink"):
+                return x.get("id"), x["permalink"]
+    except Exception as e:
+        log(f"  TH 최근 글 확인 실패(무시): {scrub(e)}")
+    return None
 
 
 def th_text_params(text):
@@ -326,14 +365,22 @@ def th_text_params(text):
 
 
 def th_single_image(uid, token, url, text):
-    c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="IMAGE", image_url=url, access_token=token, **th_text_params(text))
-    log("  TH 표지 1장 컨테이너 OK")
-    return th_publish(uid, token, c["id"])
+    def make():
+        c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="IMAGE", image_url=url, access_token=token, **th_text_params(text))
+        log("  TH 표지 1장 컨테이너 OK")
+        return c["id"]
+    return th_publish(uid, token, make)
 
 
 def th_text_only(uid, token, text):
-    c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="TEXT", access_token=token, **th_text_params(text))
-    return th_publish(uid, token, c["id"])
+    global LAST_TH_ID
+    found = th_find_recent(uid, token, text)
+    if found:
+        LAST_TH_ID = found[0]
+        log("  같은 본문이 이미 올라가 있음 — 다시 올리지 않음")
+        return found[1]
+    return th_publish(uid, token, lambda: call("POST", f"{TH_HOST}/{uid}/threads", media_type="TEXT",
+                                               access_token=token, **th_text_params(text))["id"])
 
 
 def th_carousel(uid, token, urls, text):
@@ -346,8 +393,8 @@ def th_carousel(uid, token, urls, text):
     for k in kids:
         wait_ready(f"{TH_HOST}/{k}", token, fields="status,error_message", max_wait=300, every=10)
     log("  TH 자식 컨테이너 전부 준비됨")
-    c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="CAROUSEL", children=",".join(kids), access_token=token, **th_text_params(text))
-    return th_publish(uid, token, c["id"])
+    return th_publish(uid, token, lambda: call("POST", f"{TH_HOST}/{uid}/threads", media_type="CAROUSEL", children=",".join(kids),
+                                               access_token=token, **th_text_params(text))["id"])
 
 
 # v7 (2026-11-15): 릴스 회차는 스레드 본글도 reel.mp4(VIDEO)로 게시한다.
@@ -399,15 +446,12 @@ def scrub(msg, limit=160):
 
 def th_video(uid, token, video_url, text):
     """reel.mp4 를 Threads VIDEO 로 게시. 게시 전 실패는 ApiError, 게시 호출 이후 불확실은 ThreadsPublishUncertain."""
-    c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="VIDEO", video_url=video_url, access_token=token, **th_text_params(text))
-    log("  TH 영상 컨테이너 생성, 영상 처리 대기…")
-    wait_ready(f"{TH_HOST}/{c['id']}", token, fields="status,error_message",
-               max_wait=int(env("THREADS_VIDEO_MAX_WAIT", "300")), every=int(env("THREADS_VIDEO_POLL_EVERY", "60")))  # 공식 권장: 최대 5분 / 유한 대기, ERROR·EXPIRED 즉시 실패
-    try:
-        p = call("POST", f"{TH_HOST}/{uid}/threads_publish", creation_id=c["id"], access_token=token)
-        return call("GET", f"{TH_HOST}/{p['id']}", fields="permalink", access_token=token).get("permalink")
-    except Exception as e:
-        raise ThreadsPublishUncertain(f"영상 게시 결과 불확실(중복 방지로 사진 대체 안 함, 스레드 직접 확인 필요): {scrub(e)}")
+    def make():
+        c = call("POST", f"{TH_HOST}/{uid}/threads", media_type="VIDEO", video_url=video_url, access_token=token, **th_text_params(text))
+        log("  TH 영상 컨테이너 생성, 영상 처리 대기…")
+        return c["id"]
+    return th_publish(uid, token, make,
+                      max_wait=int(env("THREADS_VIDEO_MAX_WAIT", "300")), every=int(env("THREADS_VIDEO_POLL_EVERY", "30")))
 
 
 def th_post(uid, token, urls, text, reel_url=None, notes=None):

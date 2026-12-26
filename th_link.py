@@ -54,7 +54,10 @@ def pick_path(text):
 
 
 def reply_text(post_text):
-    return f"전체 숫자·표는 블로그에 정리해 두었습니다 → {with_utm(pick_path(post_text))}"
+    path = pick_path(post_text)
+    if not path:  # 맞는 글이 없으면 첫 화면 — 숫자·표 얘기가 없는 글에도 어색하지 않게 문구만 일반화
+        return f"관련 기록은 블로그에 모아 두었습니다 → {with_utm('')}"
+    return f"전체 숫자·표는 블로그에 정리해 두었습니다 → {with_utm(path)}"
 
 
 def has_link_reply(post_id, tok):

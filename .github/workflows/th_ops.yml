@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "scan | links | replies"
+        description: "scan | links | replies | comments"
         default: "scan"
       days:
         description: "조회 기간(일)"

@@ -49,6 +49,20 @@ def main():
         for p in ps:
             print("POST " + json.dumps({**p, "text": p["text"][:200]}, ensure_ascii=False), flush=True)
         return
+    if mode == "comments":
+        me = P.env("TH_USERNAME", "crossing_today")
+        for p in ps:
+            try:
+                cs = reply._paged(f"{P.TH_HOST}/{p['id']}/replies", limit_items=100, fields="id,text,username,timestamp", limit="50", access_token=tok)
+            except Exception as e:
+                print(f"CFAIL {p['id']} {P.scrub(e)}", flush=True); continue
+            for c in cs:
+                if c.get("username") == me:
+                    continue
+                mine = reply.has_my_reply_th(c["id"], tok)
+                print("COMMENT " + json.dumps({"post": p["permalink"], "id": c["id"], "user": c.get("username"), "ts": c["timestamp"],
+                                               "text": c.get("text", ""), "answered": mine}, ensure_ascii=False), flush=True)
+        return
     n = 0
     for p in ps[:TOP_N]:
         try:

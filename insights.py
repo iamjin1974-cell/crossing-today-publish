@@ -246,6 +246,7 @@ def title(p):
 
 def fetch_posted_rows():
     body = {"filter": {"or": [{"property": "게시 URL", "url": {"is_not_empty": True}},
+                              {"property": "릴스 게시 URL", "url": {"is_not_empty": True}},
                               {"property": "스레드 URL", "url": {"is_not_empty": True}}]},
             "page_size": 100}
     r = requests.post(f"{NOTION}/data_sources/{env('NOTION_DATA_SOURCE_ID')}/query", headers=nh(), json=body, timeout=TIMEOUT)

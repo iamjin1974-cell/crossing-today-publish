@@ -866,7 +866,9 @@ def main():
     # 이 실행의 채널에서 아직 할 일이 있는 행만
     todo = []
     for r in rows:
-        need = ("ig" in ch and not r["already"]) or ("threads" in ch and not r["already_th"]) \
+        # 12/27: 릴스만 올리는 회차는 '게시 URL'이 비어 있다. 릴스가 나갔으면 인스타는 끝 — 스레드가 실패해도 다음 날 인스타를 막지 않는다
+        ig_left = not r["already"] and not (r.get("already_reel") and (r.get("reel_only") or not flag("POST_CAROUSEL", "false")))
+        need = ("ig" in ch and ig_left) or ("threads" in ch and not r["already_th"]) \
                or ("reels" in ch and r["reel_on"] and not r["already_reel"])
         if need:
             todo.append(r)

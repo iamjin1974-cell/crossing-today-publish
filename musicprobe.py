@@ -4,7 +4,18 @@
 환경변수: PROBE_QUERIES (쉼표 구분), PROBE_PAGE (노션 페이지 ID)"""
 import publish as P
 
+def threads_recent():
+    """스레드 최근 원글 목록 (읽기 전용) — 실패 뒤 중복 게시 확인용."""
+    try:
+        d = P.call("GET", f"{P.TH_HOST}/{P.env('TH_USER_ID')}/threads", fields="text,permalink,timestamp", limit=10, access_token=P.env("TH_ACCESS_TOKEN"))
+        for x in d.get("data", []):
+            P.log(f"THPOST {x.get('timestamp')} {x.get('permalink')} {(x.get('text') or '')[:30]!r}")
+    except Exception as e:
+        P.log(f"THPOST 조회 실패: {P.scrub(e)}")
+
+
 def main():
+    threads_recent()
     host, tok, ok = P.ig_credentials()
     uid = P.env("IG_USER_ID")
     lines = []

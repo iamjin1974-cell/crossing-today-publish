@@ -86,6 +86,8 @@ def q_add(c):
     ctx = [("우리 글: " + (c.get("post_text") or ""))[:1900]]
     if c.get("parent_text"):
         ctx.append(("앞선 우리 답글: " + c["parent_text"])[:1900])
+    if c.get("permalink"):
+        ctx.append("댓글 주소: " + c["permalink"])
     kids = [{"object": "block", "type": "paragraph", "paragraph": {"rich_text": [{"text": {"content": t}}]}} for t in ctx]
     r = requests.post(f"{P.NOTION}/pages", headers=P.nh(),
                       json={"parent": {"type": "data_source_id", "data_source_id": QUEUE_DS}, "properties": props, "children": kids}, timeout=P.TIMEOUT)
@@ -147,19 +149,21 @@ def collect_threads(since):
                 P.log(f"  {e}")
                 continue
             out += [{"platform": "TH", "id": c["id"], "user": c.get("username"), "text": c.get("text", ""), "ts": _ts(c["timestamp"]),
-                     "link": m.get("permalink"), "post_text": m.get("text", ""), "parent_text": c["parent_text"]} for c in cs]
+                     "link": m.get("permalink"), "permalink": c.get("permalink"), "post_text": m.get("text", ""), "parent_text": c["parent_text"]} for c in cs]
     P.log(f"스레드 글 {len(posts)}개 확인 · 답글 없는 댓글 {len(out)} · 조회 실패 {bad}")
     if bad:
         STATE["errors"].append(f"스레드 글 {bad}개 조회 실패")
     return out
 
 
-def _mine_strict(platform, cid):
-    """댓글 cid 에 이미 내 답글이 있으면 True. 조회가 안 되면 예외 — 모르는 채로 올리지 않는다."""
+def _mine_strict(platform, cid, need=1):
+    """댓글 cid 에 내 답글이 need 개 이상 있으면 True(보충 답글은 need=2). 조회가 안 되면 예외 — 모르는 채로 올리지 않는다."""
     if platform == "TH":
         me = P.env("TH_USERNAME", "crossing_today")
         d = _paged(f"{P.TH_HOST}/{cid}/replies", fields="id,username", limit="50", access_token=P.env("TH_ACCESS_TOKEN"))
-        return any(r.get("username") == me for r in d)
+        return sum(r.get("username") == me for r in d) >= need
+    if need > 1:
+        raise P.ApiError("보충 답글은 스레드만 된다")
     me = P.env("IG_USERNAME", "crossing_today")
     host, tok, _ = P.ig_credentials()
     c = _get(f"{host}/{cid}", fields="id,timestamp,parent_id,replies{username,timestamp}", access_token=tok)
@@ -271,8 +275,10 @@ def post_ready():
             continue
         if per.get(link, 0) >= MAX_PER_THREAD or tried >= MAX_POST_PER_RUN:
             continue
+        # 로그가 '보충 답글'로 시작하는 행: 물음에 답이 안 된 댓글에 한 번만 더 단다(내 답글 2개가 상한)
+        extra = "보충 답글" in prop_text(pr.get("로그", {}))
         try:
-            if _mine_strict(plat, cid):
+            if _mine_strict(plat, cid, 2) if extra else _mine_strict(plat, cid):
                 q_update(r["id"], "완료", "이미 우리 답글이 있어 다시 달지 않음")
                 continue
             if tried and not P.DRY:
@@ -280,11 +286,12 @@ def post_ready():
             tried += 1
             per[link] = per.get(link, 0) + 1
             res = post_reply(plat, cid, text)
-            q_update(r["id"], "완료", f"게시 {res or ''}")
+            old = re.sub(r"^(?:\[[^]]*\] ?)+", "", prop_text(pr.get("로그", {})))[:1500]  # 숫자 출처를 남겨 둔다
+            q_update(r["id"], "완료", f"게시 {res or ''}" + (f" · {old}" if old else ""))
             print("POSTED " + json.dumps({"cid": cid, "url": res}, ensure_ascii=False), flush=True)
             done += 1
         except Exception as e:
-            q_update(r["id"], "실패", f"다음 실행에서 자동 재시도 — {P.scrub(e, 400)}")
+            q_update(r["id"], "실패", ("보충 답글 · " if extra else "") + f"다음 실행에서 자동 재시도 — {P.scrub(e, 400)}")
             P.log(f"  답글 실패 {plat} {cid}: {P.scrub(e)}")
             STATE["errors"].append("답글 게시 실패")
     if ready:

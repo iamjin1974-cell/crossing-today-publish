@@ -83,3 +83,24 @@ def test_banned_reply_goes_back(monkeypatch, net):
     monkeypatch.setattr(reply, "q_update", lambda pid, st, log: ups.append(st))
     reply.post_ready()
     assert ups == ["대기"] and not net
+
+
+def test_supplement_posts_once_more(monkeypatch, net):
+    ups = []
+    r = row(cid="9"); r["properties"]["로그"] = {"rich_text": [{"plain_text": "[12/29] 보충 답글 · 근거 F1"}]}
+    monkeypatch.setattr(reply, "q_query", lambda *a, **k: [r])
+    monkeypatch.setattr(reply, "q_update", lambda pid, st, log: ups.append((st, log)))
+    mine = [{"username": "crossing_today"}]
+    monkeypatch.setattr(reply, "_paged", lambda *a, **k: mine)
+    assert reply.post_ready() == 1 and "근거 F1" in ups[0][1]
+    mine.append({"username": "crossing_today"})
+    assert reply.post_ready() == 0 and ups[-1][0] == "완료"
+
+
+def test_source_kept_in_log(monkeypatch, net):
+    ups = []
+    r = row(cid="8"); r["properties"]["로그"] = {"rich_text": [{"plain_text": "[12/29 17:00] 답글 작성 · 출처: F6"}]}
+    monkeypatch.setattr(reply, "q_query", lambda *a, **k: [r])
+    monkeypatch.setattr(reply, "q_update", lambda pid, st, log: ups.append(log))
+    monkeypatch.setattr(reply, "_paged", lambda *a, **k: [])
+    assert reply.post_ready() == 1 and "출처: F6" in ups[0] and ups[0].startswith("게시 ")

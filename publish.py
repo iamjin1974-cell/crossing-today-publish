@@ -7,7 +7,7 @@ v4에서 바뀐 것 (2026-09-11 진단 → 0단계)
      - 아침 실행은 인스타 캐러셀(+행에서 켠 경우 릴스)만, 밤 실행은 스레드만 올린다.
      - 상태 '완료'는 인스타 캐러셀 URL과 스레드 URL이 둘 다 있을 때만. 그 전까지는 '진행 중'.
   2. 릴스는 기본 OFF: 노션 행의 '릴스' 체크박스가 켜져 있고 POST_REELS=true 일 때만 게시 (같은 표지 중복 게시 중단).
-  3. 스레드는 캐러셀 대신 표지 1장 + 본문 (THREADS_MEDIA=cover|carousel|none). 토픽 태그 THREADS_TOPIC_TAG(기본 "독서").
+  3. 스레드는 캐러셀 대신 표지 1장 + 본문 (THREADS_MEDIA=cover|carousel|none). 토픽 태그는 글 내용으로 고른다(pick_topic, 주식 글 = THREADS_TOPIC_STOCK).
   4. 인스타 해시태그 세트 자동 정리: 캡션 끝의 해시태그 줄을 떼고 발견용 기본 세트 + 원문 출처 태그(최대 3개)로 다시 붙인다.
      HASHTAG_SET 로 기본 세트 변경, HASHTAG_REWRITE=false 면 캡션 그대로.
   5. 릴스 음악 기본값: 검색어 없으면 트렌딩 첫 곡 (MUSIC_DEFAULT_QUERY 비움).
@@ -30,7 +30,7 @@ v4에서 바뀐 것 (2026-09-11 진단 → 0단계)
   IG_USER_ID, FB_PAGE_TOKEN (권장) / IG_ACCESS_TOKEN (대체), TH_USER_ID, TH_ACCESS_TOKEN
   CLD_CLOUD_NAME, CLD_API_KEY, CLD_API_SECRET (선택)
   GITHUB_REPOSITORY, DRY_RUN, CHANNELS, POST_REELS, POST_CAROUSEL(기본 false, v3), MAX_POSTS_PER_RUN, MEDIA_HOST(jsdelivr|raw)
-  THREADS_MEDIA(cover|carousel|none), THREADS_TOPIC_TAG
+  THREADS_MEDIA(cover|carousel|none), THREADS_TOPIC_STOCK
   HASHTAG_REWRITE, HASHTAG_SET, SOURCE_TAGS
   MUSIC_ENABLED, MUSIC_DEFAULT_QUERY, MUSIC_AUDIO_VOLUME, MUSIC_VIDEO_VOLUME, MUSIC_REQUIRED
 """
@@ -354,13 +354,30 @@ def th_find_recent(uid, token, text, hours=20):
     return None
 
 
+# (publish.yml 의 THREADS_TOPIC_TAG='독서' 줄은 이제 읽지 않는다. 주식 글 주제를 바꾸려면 아래 pick_topic 의 기본값을 고친다.)
+# 12/29: 주제를 글 내용으로 고른다. 전에는 모든 글에 '독서'가 붙었다(옛 글귀 컨셉 설정). 위에서부터 먼저 맞는 것 하나.
+TOPIC_RULES = [
+    (re.compile(r"주식|종목|매매|매수|매도|손절|익절|단타|급등주|백테스트|키움|영웅문|트레이딩뷰|코스피|코스닥|ETF|투자|가상 장부|도구 실습 기록"), None),
+    (re.compile(r"수노|노래|작곡|가사|음원|플레이리스트"), "음악"),
+    (re.compile(r"(?<![A-Za-z])AI(?![A-Za-z])|인공지능|챗GPT|제미나이|클로드"), "AI"),
+    (re.compile(r"독서|책을|책 한 권|읽은 책"), "독서"),
+]
+
+
+def pick_topic(text):
+    """스레드 주제 1개. 주식 글은 THREADS_TOPIC_STOCK(기본 주식), 아무 데도 안 맞으면 '일상'."""
+    for rx, tag in TOPIC_RULES:
+        if rx.search(text or ""):
+            return tag or env("THREADS_TOPIC_STOCK", "주식")
+    return "일상"
+
+
 def th_text_params(text):
     if len(text) > 500:
         raise ApiError(f"스레드 본문 500자 초과 ({len(text)}자)")
     p = {"text": text} if text else {}
-    tag = env("THREADS_TOPIC_TAG", "독서")
-    if tag:
-        p["topic_tag"] = tag
+    p["topic_tag"] = pick_topic(text)
+    log(f"  TH 주제: {p['topic_tag']}")
     return p
 
 

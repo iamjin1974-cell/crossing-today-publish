@@ -276,9 +276,12 @@ def post_ready():
         if per.get(link, 0) >= MAX_PER_THREAD or tried >= MAX_POST_PER_RUN:
             continue
         # 로그가 '보충 답글'로 시작하는 행: 물음에 답이 안 된 댓글에 한 번만 더 단다(내 답글 2개가 상한)
-        extra = "보충 답글" in prop_text(pr.get("로그", {}))
+        # '시험 결과 답글'이면 약속한 시험 결과를 한 번 더 알리는 것(내 답글 3개가 상한)
+        lg = prop_text(pr.get("로그", {}))
+        extra = next((k for k in ("시험 결과 답글", "보충 답글") if k in lg), "")
+        need = {"시험 결과 답글": 3, "보충 답글": 2}.get(extra, 1)
         try:
-            if _mine_strict(plat, cid, 2) if extra else _mine_strict(plat, cid):
+            if _mine_strict(plat, cid, need) if extra else _mine_strict(plat, cid):
                 q_update(r["id"], "완료", "이미 우리 답글이 있어 다시 달지 않음")
                 continue
             if tried and not P.DRY:
@@ -291,7 +294,7 @@ def post_ready():
             print("POSTED " + json.dumps({"cid": cid, "url": res}, ensure_ascii=False), flush=True)
             done += 1
         except Exception as e:
-            q_update(r["id"], "실패", ("보충 답글 · " if extra else "") + f"다음 실행에서 자동 재시도 — {P.scrub(e, 400)}")
+            q_update(r["id"], "실패", (f"{extra} · " if extra else "") + f"다음 실행에서 자동 재시도 — {P.scrub(e, 400)}")
             P.log(f"  답글 실패 {plat} {cid}: {P.scrub(e)}")
             STATE["errors"].append("답글 게시 실패")
     if ready:

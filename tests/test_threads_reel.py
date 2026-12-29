@@ -40,7 +40,8 @@ class FakeCall:
         return {"permalink": "https://www.threads.net/@x/post/P1"}
 
     def creates(self):
-        return [p for m, u, p in self.calls if m == "POST" and u.endswith("/threads")]
+        # 게시 직후 다는 블로그 링크 첫 답글(reply_to_id)은 본글 수에서 뺀다
+        return [p for m, u, p in self.calls if m == "POST" and u.endswith("/threads") and "reply_to_id" not in p]
 
 
 def test_reel_round_uses_video_request(monkeypatch):
@@ -213,11 +214,11 @@ def _th_video_wait_kwargs(monkeypatch):
     return got
 
 
-def test_th_video_default_poll_is_60s_max_300s(monkeypatch):
+def test_th_video_default_poll_is_30s_max_300s(monkeypatch):
     monkeypatch.delenv("THREADS_VIDEO_POLL_EVERY", raising=False)
     monkeypatch.delenv("THREADS_VIDEO_MAX_WAIT", raising=False)
     kw = _th_video_wait_kwargs(monkeypatch)
-    assert kw["every"] == 60 and kw["max_wait"] == 300
+    assert kw["every"] == 30 and kw["max_wait"] == 300
 
 
 def test_th_video_poll_env_override(monkeypatch):
@@ -231,7 +232,7 @@ def test_wait_ready_common_defaults_unchanged_for_instagram():
     assert d["max_wait"].default == 600 and d["every"].default == 15
 
 
-def test_th_video_wait_is_finite_with_60s_poll(monkeypatch):
+def test_th_video_wait_is_finite_with_30s_poll(monkeypatch):
     """IN_PROGRESS 가 계속되면 유한 시간 후 ApiError (가짜 시계, 실제 sleep 없음)"""
     t = {"now": 0.0}
     monkeypatch.setattr(P.time, "time", lambda: t["now"])
@@ -242,4 +243,4 @@ def test_th_video_wait_is_finite_with_60s_poll(monkeypatch):
     monkeypatch.delenv("THREADS_VIDEO_MAX_WAIT", raising=False)
     with pytest.raises(P.ApiError, match="시간 초과"):
         P.th_video("U", "T", REEL, "본문")
-    assert set(sleeps) == {60} and len(sleeps) == 6
+    assert set(sleeps) == {30} and len(sleeps) == 11

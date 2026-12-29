@@ -75,3 +75,11 @@ def test_unanswered_ig():
     r = lambda id, u, t: {"id": id, "username": u, "timestamp": t, "text": id}
     cs = [{**r("a", "x", "1"), "replies": {"data": [r("m", "me", "2"), r("b", "x", "3")]}}, r("c", "y", "1"), r("d", "me", "1")]
     assert [c["id"] for c in reply.unanswered_ig(cs, "me")] == ["b", "c"]
+
+
+def test_banned_reply_goes_back(monkeypatch, net):
+    ups = []
+    monkeypatch.setattr(reply, "q_query", lambda *a, **k: [row(text="저도 아직 공부를 계속하고 있습니다.")])
+    monkeypatch.setattr(reply, "q_update", lambda pid, st, log: ups.append(st))
+    reply.post_ready()
+    assert ups == ["대기"] and not net

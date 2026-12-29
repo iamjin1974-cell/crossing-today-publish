@@ -15,6 +15,7 @@ replies.yml 이 실행한다(K6 MONEYOS_CrossingReplyFill 이 20분마다 부르
 import concurrent.futures as cf
 import datetime as dt
 import json
+import re
 import sys
 import time
 
@@ -26,6 +27,9 @@ QUEUE_DS = P.env("COMMENT_QUEUE_DS", "6e2c107b-0ab6-4bcf-90f2-6a9f3bb1895e")
 MAX_POST_PER_RUN = int(P.env("REPLY_MAX", "12"))
 GAP_SEC = int(P.env("REPLY_GAP_SEC", "120"))      # 답글 사이 간격
 MAX_PER_THREAD = int(P.env("REPLY_PER_POST", "3"))  # 한 글에 한 번에 몰리지 않게
+
+
+BANNED = re.compile(r"https?://|www\.|목표가|매수가|공부하고 있|공부를 계속하고|공부 중|공부하는 중|배우는 중|배우고 있")
 
 
 def _ts(s):
@@ -260,6 +264,10 @@ def post_ready():
             continue
         if not text:
             q_update(r["id"], "대기", "답글 글이 비어 있어 다시 쓰기")
+            continue
+        m = BANNED.search(text)
+        if m:  # 누가 썼든(예약 작업·사람) 규칙에 걸리면 올리지 않고 다시 쓰게 한다
+            q_update(r["id"], "대기", f"쓰면 안 되는 말({m.group(0)[:20]}) — 다시 쓰기")
             continue
         if per.get(link, 0) >= MAX_PER_THREAD or tried >= MAX_POST_PER_RUN:
             continue

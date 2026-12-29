@@ -77,8 +77,10 @@ def add_reply(uid, tok, post_id, post_text):
     last = None
     for i in range(3):
         try:
-            c = P.call("POST", f"{P.TH_HOST}/{uid}/threads", media_type="TEXT", text=text, reply_to_id=post_id, access_token=tok)
-            return P.th_publish(uid, tok, c["id"])
+            return P.th_publish(uid, tok, lambda: P.call("POST", f"{P.TH_HOST}/{uid}/threads", media_type="TEXT", text=text,
+                                                         reply_to_id=post_id, access_token=tok)["id"], every=10)
+        except P.ThreadsPublishUncertain:
+            raise  # 이미 올라갔을 수 있다 — 다시 올리지 않는다
         except Exception as e:
             last = e
             time.sleep(6)

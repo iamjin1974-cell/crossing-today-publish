@@ -79,6 +79,7 @@ env:
   CLD_API_KEY: ${{ secrets.CLD_API_KEY }}
   CLD_API_SECRET: ${{ secrets.CLD_API_SECRET }}
   DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+  REPLIES_ENABLED: 'false'   # 12/29: 댓글 답글은 replies.yml 만 한다(같은 답글 2번 방지)
   POST_REELS: ${{ vars.POST_REELS || 'true' }}
   POST_CAROUSEL: ${{ vars.POST_CAROUSEL || 'false' }}   # v3 12/18: 인스타 캐러셀 끔. 되돌리려면 저장소 Variables 에 POST_CAROUSEL=true
   MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '1' }}

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "scan | links | replies | comments"
+        description: "scan | links | comments (답글은 replies.yml)"
         default: "scan"
       days:
         description: "조회 기간(일)"
@@ -42,8 +42,3 @@ jobs:
           DAYS: ${{ github.event.inputs.days }}
           TOP_N: ${{ github.event.inputs.top_n }}
         run: python th_ops.py
-      - name: 댓글 수집(기간 지정) + 큐의 '답글 준비' 게시
-        if: github.event.inputs.mode == 'replies'
-        env:
-          COMMENT_DAYS: ${{ github.event.inputs.days }}
-        run: python -c "import reply; reply.run()"

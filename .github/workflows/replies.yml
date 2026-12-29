@@ -1,0 +1,47 @@
+name: 댓글 답글
+
+# K6 작업 MONEYOS_CrossingReplyFill 이 20분마다 부른다. 아래 예약은 K6 가 꺼졌을 때의 예비.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run(수집+게시) | audit(읽기만) | post(게시만)"
+        default: "run"
+      days:
+        description: "며칠 전 글까지 볼지"
+        default: "21"
+      gap:
+        description: "답글 사이 간격(초)"
+        default: "120"
+
+concurrency:
+  group: replies-${{ github.event.inputs.mode == 'audit' && 'audit' || 'post' }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      TH_USER_ID: ${{ secrets.TH_USER_ID }}
+      TH_ACCESS_TOKEN: ${{ secrets.TH_ACCESS_TOKEN }}
+      MODE: ${{ github.event.inputs.mode || 'run' }}
+      COMMENT_DAYS: ${{ github.event.inputs.days || '21' }}
+      REPLY_GAP_SEC: ${{ github.event.inputs.gap || '120' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests
+      - run: python reply.py

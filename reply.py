@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
-"""크로싱투데이 댓글 자동 답글 (v1, 2026-10-17)
+"""크로싱투데이 댓글 자동 답글 (v2, 2026-12-29)
 
-publish.py 의 텍스트 단계(30분마다 도는 schedule 실행)가 끝날 때 함께 실행된다.
-  1) 수집: 최근 COMMENT_DAYS(기본 4)일 스레드 게시물의 답글 + 인스타 게시물 댓글을 읽어
+replies.yml 이 실행한다(K6 MONEYOS_CrossingReplyFill 이 20분마다 부르고, 1시간 예약이 예비).
+  1) 수집: 최근 COMMENT_DAYS(기본 21)일 안에 올린 글의 대화 전체(우리 답글 뒤에 다시 쓴 글 포함) + 인스타 댓글을 읽어
      노션 '크로싱투데이 댓글 큐'에 새 것만 '대기'로 넣는다 (댓글ID 로 중복 방지).
   2) 게시: 큐에서 상태 '답글 준비' 이고 '답글' 칸이 채워진 행을 실제로 답글 게시 → '완료' (실패 시 '실패' + 로그).
+     '실패' 행은 다음 실행에서 자동으로 다시 시도한다. 올리기 직전에 내 답글이 이미 있는지 꼭 확인한다(2번 달지 않음).
 답글 문장은 여기서 만들지 않는다. Claude 예약 작업 '크로싱투데이 댓글 답글'이 '대기' 행을 읽고 '답글'을 채운 뒤 '답글 준비'로 바꾼다.
 외부 AI API·추가 비용 없음.
 
 환경변수: NOTION_TOKEN, IG_USER_ID, FB_PAGE_TOKEN|IG_ACCESS_TOKEN, TH_USER_ID, TH_ACCESS_TOKEN,
           COMMENT_QUEUE_DS(기본 아래 값), COMMENT_DAYS, REPLIES_ENABLED(기본 true), TH_USERNAME, IG_USERNAME
 """
+import concurrent.futures as cf
 import datetime as dt
+import json
+import sys
+import time
+
 import requests
 
 import publish as P
 
 QUEUE_DS = P.env("COMMENT_QUEUE_DS", "6e2c107b-0ab6-4bcf-90f2-6a9f3bb1895e")
-MAX_POST_PER_RUN = 15
+MAX_POST_PER_RUN = int(P.env("REPLY_MAX", "12"))
+GAP_SEC = int(P.env("REPLY_GAP_SEC", "120"))      # 답글 사이 간격
+MAX_PER_THREAD = int(P.env("REPLY_PER_POST", "3"))  # 한 글에 한 번에 몰리지 않게
 
 
 def _ts(s):
@@ -40,14 +48,21 @@ def _paged(url, limit_items=100, **params):
 
 # ---------------- 노션 큐 ----------------
 
-def q_query(filter_=None, page_size=100):
+def q_query(filter_=None, page_size=100, limit_items=None):
+    """조건에 맞는 행 전부(또는 limit_items 개까지)."""
     body = {"page_size": page_size, "sorts": [{"timestamp": "created_time", "direction": "descending"}]}
     if filter_:
         body["filter"] = filter_
-    r = requests.post(f"{P.NOTION}/data_sources/{QUEUE_DS}/query", headers=P.nh(), json=body, timeout=P.TIMEOUT)
-    if r.status_code >= 400:
-        raise P.ApiError(f"댓글 큐 조회 실패 {r.status_code}: {r.text[:300]}")
-    return r.json().get("results", [])
+    out = []
+    while True:
+        r = requests.post(f"{P.NOTION}/data_sources/{QUEUE_DS}/query", headers=P.nh(), json=body, timeout=P.TIMEOUT)
+        if r.status_code >= 400:
+            raise P.ApiError(f"댓글 큐 조회 실패 {r.status_code}: {r.text[:300]}")
+        d = r.json()
+        out += d.get("results", [])
+        if not d.get("has_more") or (limit_items and len(out) >= limit_items):
+            return out[:limit_items] if limit_items else out
+        body["start_cursor"] = d["next_cursor"]
 
 
 def q_add(c):
@@ -63,8 +78,13 @@ def q_add(c):
     if P.DRY:
         P.log(f"[DRY] 큐 추가 {c['platform']} @{c['user']}: {c['text'][:40]}")
         return
+    # 답글 쓰는 쪽(reply_fill)이 우리 글의 숫자만 쓰도록, 글 본문과 앞선 대화를 행 본문에 함께 넣는다
+    ctx = [("우리 글: " + (c.get("post_text") or ""))[:1900]]
+    if c.get("parent_text"):
+        ctx.append(("앞선 우리 답글: " + c["parent_text"])[:1900])
+    kids = [{"object": "block", "type": "paragraph", "paragraph": {"rich_text": [{"text": {"content": t}}]}} for t in ctx]
     r = requests.post(f"{P.NOTION}/pages", headers=P.nh(),
-                      json={"parent": {"type": "data_source_id", "data_source_id": QUEUE_DS}, "properties": props}, timeout=P.TIMEOUT)
+                      json={"parent": {"type": "data_source_id", "data_source_id": QUEUE_DS}, "properties": props, "children": kids}, timeout=P.TIMEOUT)
     if r.status_code >= 400:
         P.log(f"  큐 추가 실패 {r.status_code}: {r.text[:200]}")
 
@@ -76,38 +96,95 @@ def q_update(page_id, status, logline):
 
 # ---------------- 수집 ----------------
 
+CONV = "id,text,username,timestamp,permalink,replied_to,is_reply_owned_by_me"
+
+
+def unanswered_th(items, post_id, me):
+    """대화 목록에서 우리 답글이 없는 댓글만. 우리 글·우리 답글에 달린 것만 센다(손님끼리 나눈 대화는 제외)."""
+    mine = {i["id"] for i in items if i.get("username") == me or i.get("is_reply_owned_by_me")}
+    text = {i["id"]: i.get("text", "") for i in items}
+    answered = {(i.get("replied_to") or {}).get("id") for i in items if i["id"] in mine}
+    out = []
+    for i in items:
+        if i["id"] in mine or i["id"] in answered:
+            continue
+        parent = (i.get("replied_to") or {}).get("id")
+        if parent and parent != post_id and parent not in mine:
+            continue
+        out.append({**i, "parent_text": text.get(parent, "") if parent in mine else ""})
+    return out
+
+
 def collect_threads(since):
     uid, tok = P.env("TH_USER_ID"), P.env("TH_ACCESS_TOKEN")
     if not (uid and tok):
         return []
     me = P.env("TH_USERNAME", "crossing_today")
-    posts = _paged(f"{P.TH_HOST}/{uid}/threads", limit_items=40, fields="id,permalink,timestamp,is_reply", limit="40", access_token=tok)
-    out = []
-    for m in posts:
-        if m.get("is_reply") or _ts(m["timestamp"]) < since:
-            continue
-        try:
-            reps = _paged(f"{P.TH_HOST}/{m['id']}/replies", limit_items=100,
-                          fields="id,text,username,timestamp", limit="50", access_token=tok)
-        except P.ApiError as e:
-            P.log(f"  스레드 답글 조회 실패: {e}")
-            continue
-        for c in reps:
-            if c.get("username") == me or _ts(c["timestamp"]) < since:
+    posts = _paged(f"{P.TH_HOST}/{uid}/threads", limit_items=1000, fields="id,permalink,timestamp,is_reply,text", limit="100", access_token=tok)
+    posts = [m for m in posts if not m.get("is_reply") and _ts(m["timestamp"]) >= since]
+
+    def one(m):
+        for i in range(3):
+            try:
+                items = _paged(f"{P.TH_HOST}/{m['id']}/conversation", limit_items=500, fields=CONV, limit="100", access_token=tok)
+                return m, unanswered_th(items, m["id"], me)
+            except Exception as e:
+                err = e
+                time.sleep(2)
+        raise P.ApiError(f"대화 조회 실패 {m.get('permalink')}: {P.scrub(err)}")
+
+    out, bad = [], 0
+    with cf.ThreadPoolExecutor(5) as ex:
+        for f in [ex.submit(one, m) for m in posts]:
+            try:
+                m, cs = f.result()
+            except Exception as e:
+                bad += 1
+                P.log(f"  {e}")
                 continue
-            out.append({"platform": "TH", "id": c["id"], "user": c.get("username"), "text": c.get("text", ""),
-                        "ts": _ts(c["timestamp"]), "link": m.get("permalink")})
+            out += [{"platform": "TH", "id": c["id"], "user": c.get("username"), "text": c.get("text", ""), "ts": _ts(c["timestamp"]),
+                     "link": m.get("permalink"), "post_text": m.get("text", ""), "parent_text": c["parent_text"]} for c in cs]
+    P.log(f"스레드 글 {len(posts)}개 확인 · 답글 없는 댓글 {len(out)} · 조회 실패 {bad}")
+    if bad:
+        STATE["errors"].append(f"스레드 글 {bad}개 조회 실패")
     return out
 
 
-def has_my_reply_th(cid, tok):
-    """스레드 댓글 cid 아래에 이미 내 답글이 있으면 True (큐 밖에서 단 답글 중복 방지)."""
-    me = P.env("TH_USERNAME", "crossing_today")
+def _mine_strict(platform, cid):
+    """댓글 cid 에 이미 내 답글이 있으면 True. 조회가 안 되면 예외 — 모르는 채로 올리지 않는다."""
+    if platform == "TH":
+        me = P.env("TH_USERNAME", "crossing_today")
+        d = _paged(f"{P.TH_HOST}/{cid}/replies", fields="id,username", limit="50", access_token=P.env("TH_ACCESS_TOKEN"))
+        return any(r.get("username") == me for r in d)
+    me = P.env("IG_USERNAME", "crossing_today")
+    host, tok, _ = P.ig_credentials()
+    c = _get(f"{host}/{cid}", fields="id,timestamp,parent_id,replies{username,timestamp}", access_token=tok)
+    if c.get("parent_id"):  # 대댓글: 같은 묶음에서 그 뒤에 쓴 내 답글이 있는지
+        top = _get(f"{host}/{c['parent_id']}", fields="id,replies{username,timestamp}", access_token=tok)
+        return any(r.get("username") == me and _ts(r["timestamp"]) >= _ts(c["timestamp"]) for r in (top.get("replies") or {}).get("data", []))
+    return any(r.get("username") == me for r in (c.get("replies") or {}).get("data", []))
+
+
+def has_my_reply_th(cid, tok=None):
+    """th_ops 용: 조회 실패는 False."""
     try:
-        d = _get(f"{P.TH_HOST}/{cid}/replies", fields="id,username", limit="25", access_token=tok)
-    except P.ApiError:
+        return _mine_strict("TH", cid)
+    except Exception:
         return False
-    return any(r.get("username") == me for r in d.get("data", []))
+
+
+def unanswered_ig(cs, me):
+    out = []
+    for c in cs:
+        reps = sorted((c.get("replies") or {}).get("data", []), key=lambda r: r["timestamp"])
+        mine = [r for r in reps if r.get("username") == me]
+        if c.get("username") != me and not mine:
+            out.append({**c, "parent_text": ""})
+        if mine or c.get("username") == me:  # 우리 말 뒤에 손님이 다시 쓴 글
+            last = mine[-1] if mine else c
+            out += [{**r, "parent_text": last.get("text", "")} for r in reps
+                    if r.get("username") != me and r["timestamp"] > last["timestamp"]]
+    return out
 
 
 def collect_ig(since):
@@ -116,34 +193,36 @@ def collect_ig(since):
     if not (uid and tok):
         return []
     me = P.env("IG_USERNAME", "crossing_today")
-    media = _paged(f"{host}/{uid}/media", limit_items=20, fields="id,permalink,timestamp,comments_count", limit="20", access_token=tok)
+    media = _paged(f"{host}/{uid}/media", limit_items=1000, fields="id,permalink,timestamp,comments_count,caption", limit="50", access_token=tok)
+    media = [m for m in media if _ts(m["timestamp"]) >= since]
     out = []
     for m in media:
-        if _ts(m["timestamp"]) < since or not m.get("comments_count"):
+        if not m.get("comments_count"):
             continue
         try:
-            cs = _paged(f"{host}/{m['id']}/comments", limit_items=100,
-                        fields="id,text,username,timestamp,replies{username}", limit="50", access_token=tok)
-        except P.ApiError as e:
-            P.log(f"  인스타 댓글 조회 실패: {e}")
+            cs = _paged(f"{host}/{m['id']}/comments", limit_items=500,
+                        fields="id,text,username,timestamp,replies{id,text,username,timestamp}", limit="50", access_token=tok)
+        except Exception as e:
+            P.log(f"  인스타 댓글 조회 실패: {P.scrub(e)}")
+            STATE["errors"].append("인스타 댓글 조회 실패")
             continue
-        for c in cs:
-            if c.get("username") == me or _ts(c["timestamp"]) < since:
-                continue
-            if any(r.get("username") == me for r in (c.get("replies") or {}).get("data", [])):
-                continue
-            out.append({"platform": "IG", "id": c["id"], "user": c.get("username"), "text": c.get("text", ""),
-                        "ts": _ts(c["timestamp"]), "link": m.get("permalink")})
+        out += [{"platform": "IG", "id": c["id"], "user": c.get("username"), "text": c.get("text", ""), "ts": _ts(c["timestamp"]),
+                 "link": m.get("permalink"), "post_text": m.get("caption", ""), "parent_text": c["parent_text"]} for c in unanswered_ig(cs, me)]
+    P.log(f"인스타 글 {len(media)}개 확인 · 답글 없는 댓글 {len(out)}")
     return out
 
 
 # ---------------- 게시 ----------------
 
+STATE = {"errors": []}
+
+
 def post_reply(platform, cid, text):
     if platform == "TH":
         uid, tok = P.env("TH_USER_ID"), P.env("TH_ACCESS_TOKEN")
-        c = P.call("POST", f"{P.TH_HOST}/{uid}/threads", media_type="TEXT", text=text[:500], reply_to_id=cid, access_token=tok)
-        return P.th_publish(uid, tok, c["id"])
+        # th_publish 는 '컨테이너를 만드는 함수'를 받는다. ID 글자를 넘기면 'str' object is not callable (12/27~12/29 장애)
+        return P.th_publish(uid, tok, lambda: P.call("POST", f"{P.TH_HOST}/{uid}/threads", media_type="TEXT", text=text[:500],
+                                                     reply_to_id=cid, access_token=tok)["id"], every=10)
     host, tok, _ = P.ig_credentials()
     d = P.call("POST", f"{host}/{cid}/replies", message=text[:2000], access_token=tok)
     return d.get("id")
@@ -153,52 +232,89 @@ def prop_text(p):
     return P.rich(p) if "rich_text" in p else P.title(p)
 
 
-def run():
-    if not P.flag("REPLIES_ENABLED", "true"):
-        P.log("댓글 답글: 꺼짐(REPLIES_ENABLED=false)")
-        return
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(P.env("COMMENT_DAYS", "4")))
-    # 1) 수집
-    try:
-        known = {prop_text(r["properties"].get("댓글ID", {})) for r in q_query(page_size=100)}
-        found = []
-        for fn in (collect_threads, collect_ig):
-            try:
-                found += fn(since)
-            except Exception as e:
-                P.log(f"  댓글 수집 오류({fn.__name__}): {e}")
-        new = [c for c in found if c["id"] not in known]
-        tok_th = P.env("TH_ACCESS_TOKEN")
-        skipped = [c for c in new if c["platform"] == "TH" and has_my_reply_th(c["id"], tok_th)]
-        if skipped:
-            P.log(f"  이미 내 답글이 달린 스레드 댓글 {len(skipped)}건은 큐에 안 넣음")
-        new = [c for c in new if c not in skipped]
-        for c in sorted(new, key=lambda x: x["ts"]):
-            q_add(c)
-        P.log(f"댓글 수집: 발견 {len(found)} · 새로 큐에 {len(new)}")
-    except Exception as e:
-        P.log(f"댓글 수집 단계 실패: {e}")
-    # 2) 게시
-    try:
-        ready = q_query({"property": "상태", "select": {"equals": "답글 준비"}}, page_size=MAX_POST_PER_RUN)
-    except Exception as e:
-        P.log(f"답글 큐 조회 실패: {e}")
-        return
-    done = 0
+def collect(since):
+    found = []
+    for fn in (collect_threads, collect_ig):
+        try:
+            found += fn(since)
+        except Exception as e:
+            STATE["errors"].append(f"{fn.__name__} 실패")
+            P.log(f"  댓글 수집 오류({fn.__name__}): {P.scrub(e)}")
+    return found
+
+
+def post_ready():
+    """'답글 준비' + 지난번 '실패'(자동 재시도)를 올린다."""
+    ready = q_query({"or": [{"property": "상태", "select": {"equals": s}} for s in ("답글 준비", "실패")]})
+    ready.reverse()  # 오래된 것부터
+    done = tried = 0
+    per = {}
     for r in ready:
         pr = r["properties"]
         text = prop_text(pr.get("답글", {})).strip()
         cid = prop_text(pr.get("댓글ID", {})).strip()
         plat = ((pr.get("플랫폼", {}) or {}).get("select") or {}).get("name")
-        if not (text and cid and plat):
-            q_update(r["id"], "보류", "답글·댓글ID·플랫폼 중 비어 있음")
+        link = (pr.get("게시물") or {}).get("url")
+        if not (cid and plat):
+            q_update(r["id"], "보류", "댓글ID·플랫폼 중 비어 있음")
+            continue
+        if not text:
+            q_update(r["id"], "대기", "답글 글이 비어 있어 다시 쓰기")
+            continue
+        if per.get(link, 0) >= MAX_PER_THREAD or tried >= MAX_POST_PER_RUN:
             continue
         try:
+            if _mine_strict(plat, cid):
+                q_update(r["id"], "완료", "이미 우리 답글이 있어 다시 달지 않음")
+                continue
+            if tried and not P.DRY:
+                time.sleep(GAP_SEC)
+            tried += 1
+            per[link] = per.get(link, 0) + 1
             res = post_reply(plat, cid, text)
             q_update(r["id"], "완료", f"게시 {res or ''}")
+            print("POSTED " + json.dumps({"cid": cid, "url": res}, ensure_ascii=False), flush=True)
             done += 1
         except Exception as e:
-            q_update(r["id"], "실패", str(e)[:500])
-            P.log(f"  답글 실패 {plat} {cid}: {e}")
+            q_update(r["id"], "실패", f"다음 실행에서 자동 재시도 — {P.scrub(e, 400)}")
+            P.log(f"  답글 실패 {plat} {cid}: {P.scrub(e)}")
+            STATE["errors"].append("답글 게시 실패")
     if ready:
         P.log(f"답글 게시: {done}/{len(ready)}")
+    return done
+
+
+def run():
+    if not P.flag("REPLIES_ENABLED", "true"):
+        P.log("댓글 답글: 꺼짐(REPLIES_ENABLED=false)")
+        return 0
+    STATE["errors"] = []
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(P.env("COMMENT_DAYS", "21")))
+    try:
+        found = collect(since)
+        known = {prop_text(r["properties"].get("댓글ID", {})) for r in q_query()}
+        new = [c for c in found if c["id"] not in known]
+        for c in sorted(new, key=lambda x: x["ts"]):
+            q_add(c)
+        P.log(f"댓글 수집: 답글 없는 것 {len(found)} · 새로 큐에 {len(new)}")
+    except Exception as e:
+        STATE["errors"].append("수집 단계 실패")
+        P.log(f"댓글 수집 단계 실패: {P.scrub(e)}")
+    try:
+        post_ready()
+    except Exception as e:
+        STATE["errors"].append("게시 단계 실패")
+        P.log(f"답글 게시 단계 실패: {P.scrub(e)}")
+    return 1 if STATE["errors"] else 0
+
+
+def audit():
+    """읽기 전용: 답글 없는 댓글을 글 본문과 함께 JSON 한 줄씩."""
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(P.env("COMMENT_DAYS", "3650")))
+    for c in sorted(collect(since), key=lambda x: x["ts"]):
+        print("UNANSWERED " + json.dumps({**c, "ts": c["ts"].isoformat()}, ensure_ascii=False), flush=True)
+    return 1 if STATE["errors"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(audit() if P.env("MODE") == "audit" else (post_ready() and 0) if P.env("MODE") == "post" else run())

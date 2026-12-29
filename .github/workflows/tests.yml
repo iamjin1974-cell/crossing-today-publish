@@ -1,0 +1,24 @@
+name: 게시 시험
+
+# 코드를 고칠 때마다 가짜 응답으로 게시·답글을 시험한다(외부 호출 없음). 실패하면 K6 감시가 우편함에 수리 요청을 넣는다.
+on:
+  push:
+    paths: ["*.py", "tests/**", ".github/workflows/**"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*.py
+            /tests/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests pytest
+      - run: python -m pytest -q tests
